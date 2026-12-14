@@ -52,6 +52,7 @@ export type McpIssueListItem = {
   priorityLabel: string;
   assigneeName: string | null;
   url: string | null;
+  updatedAt: string;
 };
 
 export type McpContent =

@@ -6,8 +6,12 @@ import {
   matchCycle,
   matchLabels,
   parseIssueWriteArgs,
+  describeStatusFilter,
+  escapeLike,
   parseListIssuesArgs,
   parsePriority,
+  parseSearchIssuesArgs,
+  parseSearchTerms,
   resolveEpicSelection,
   resolveStatusFilter,
 } from "./issue-fields";
@@ -246,7 +250,7 @@ describe("list issue filters", () => {
         ok: true,
         value: {
           workspace: "acme",
-          status: "Todo",
+          status: ["Todo"],
           assignee: { kind: "me" },
           cycle: { kind: "query", query: "3" },
           type: "bug",
@@ -254,6 +258,28 @@ describe("list issue filters", () => {
         },
       }
     );
+  });
+
+  it("accepts several statuses as a list", () => {
+    assert.deepEqual(parseListIssuesArgs({ status: ["Todo", " In Progress ", "todo", ""] }), {
+      ok: true,
+      value: { status: ["Todo", "In Progress"], limit: 50 },
+    });
+  });
+
+  it("rejects a status list with non-strings or too many names", () => {
+    assert.equal(parseListIssuesArgs({ status: ["Todo", 3] }).ok, false);
+    const many = Array.from({ length: 21 }, (_, index) => `S${index}`);
+    assert.equal(parseListIssuesArgs({ status: many }).ok, false);
+  });
+
+  it("reads a cursor and rejects one that is not a string", () => {
+    assert.deepEqual(parseListIssuesArgs({ cursor: " abc " }), {
+      ok: true,
+      value: { cursor: "abc", limit: 50 },
+    });
+    assert.equal(parseListIssuesArgs({ cursor: 5 }).ok, false);
+    assert.equal(parseListIssuesArgs({ cursor: "x".repeat(600) }).ok, false);
   });
 
   it("caps the limit at 100", () => {
@@ -278,6 +304,64 @@ describe("list issue filters", () => {
     assert.match(result.error, /Status/);
     assert.match(result.error, /Type/);
     assert.match(result.error, /Limit/);
+  });
+});
+
+describe("search issue arguments", () => {
+  it("requires a query", () => {
+    for (const args of [{}, { query: "  " }, { query: 42 }, undefined]) {
+      const result = parseSearchIssuesArgs(args);
+      assert.equal(result.ok, false);
+      if (result.ok) continue;
+      assert.match(result.error, /Query is required/);
+    }
+  });
+
+  it("keeps the list filters alongside the query", () => {
+    assert.deepEqual(
+      parseSearchIssuesArgs({ query: "  login   redirect ", assignee: "me", status: "open" }),
+      {
+        ok: true,
+        value: {
+          query: "login redirect",
+          assignee: { kind: "me" },
+          status: ["open"],
+          limit: 50,
+        },
+      }
+    );
+  });
+
+  it("names a long query and a bad filter together", () => {
+    const result = parseSearchIssuesArgs({ query: "x".repeat(201), limit: 0 });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.match(result.error, /2 problems/);
+    assert.match(result.error, /200 characters/);
+  });
+});
+
+describe("parseSearchTerms", () => {
+  it("reads an issue key in this workspace as a number", () => {
+    assert.deepEqual(parseSearchTerms("REL-42", "REL"), { number: 42, words: ["rel-42"] });
+    assert.deepEqual(parseSearchTerms("rel-42", "REL").number, 42);
+    assert.deepEqual(parseSearchTerms("#42", "REL").number, 42);
+    assert.deepEqual(parseSearchTerms("42", "REL").number, 42);
+  });
+
+  it("ignores a key from another workspace prefix", () => {
+    assert.equal(parseSearchTerms("OPS-42", "REL").number, null);
+  });
+
+  it("splits words, dedupes them, and lowercases them", () => {
+    assert.deepEqual(parseSearchTerms("Login  login Redirect", "REL"), {
+      number: null,
+      words: ["login", "redirect"],
+    });
+  });
+
+  it("escapes LIKE wildcards", () => {
+    assert.equal(escapeLike("100%_done\\"), "100\\%\\_done\\\\");
   });
 });
 
@@ -309,6 +393,56 @@ describe("resolveStatusFilter", () => {
   it("lets a status actually named All win over the keyword", () => {
     const named = [...rows, { id: "s6", name: "All", type: "started" }];
     assert.deepEqual(resolveStatusFilter(named, "all"), { ok: true, value: ["s6"] });
+  });
+
+  it("matches any of several statuses, in board order", () => {
+    assert.deepEqual(resolveStatusFilter(rows, ["In Progress", "todo"]), {
+      ok: true,
+      value: ["s2", "s3"],
+    });
+  });
+
+  it("splits a comma list unless a status has that exact name", () => {
+    assert.deepEqual(resolveStatusFilter(rows, ["Todo, In Progress"]), {
+      ok: true,
+      value: ["s2", "s3"],
+    });
+    const comma = [...rows, { id: "s7", name: "Todo, In Progress", type: "started" }];
+    assert.deepEqual(resolveStatusFilter(comma, ["Todo, In Progress"]), {
+      ok: true,
+      value: ["s7"],
+    });
+  });
+
+  it("reads open and closed by status type, like the board", () => {
+    const custom = [...rows, { id: "s8", name: "Shipped", type: "done" }];
+    assert.deepEqual(resolveStatusFilter(custom, ["open"]), {
+      ok: true,
+      value: ["s1", "s2", "s3"],
+    });
+    assert.deepEqual(resolveStatusFilter(custom, ["closed"]), {
+      ok: true,
+      value: ["s4", "s5", "s8"],
+    });
+  });
+
+  it("uses every status when the fallback is all", () => {
+    assert.deepEqual(resolveStatusFilter(rows, undefined, "all"), { ok: true, value: null });
+  });
+
+  it("names every unknown status at once and lists the keywords", () => {
+    const result = resolveStatusFilter(rows, ["Doing", "Todo", "Shipped"]);
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.match(result.error, /No statuses named "Doing", "Shipped"/);
+    assert.match(result.error, /Available: Backlog, Todo, In Progress, Done, Canceled/);
+    assert.match(result.error, /open/);
+  });
+
+  it("describes the filter for list headers", () => {
+    assert.equal(describeStatusFilter(undefined, "open"), "open (not Done or Canceled)");
+    assert.equal(describeStatusFilter(undefined, "all"), "any");
+    assert.equal(describeStatusFilter(["Todo", "In Progress"], "open"), "Todo or In Progress");
   });
 
   it("lists the valid names for an unknown status", () => {

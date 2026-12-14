@@ -2,6 +2,7 @@ import {
   ISSUE_DESCRIPTION_GUIDE,
   ISSUE_TYPES,
   PRIORITIES,
+  isCompletedStatusType,
   normalizeIssueMarkdown,
   type IssueType,
 } from "@reline/shared";
@@ -59,15 +60,33 @@ export type IssueWriteInput = {
 
 export type ListIssuesInput = {
   workspace?: string;
-  status?: string;
+  /** One or more status names, or the keywords open, closed, or all. */
+  status?: string[];
   assignee?: AssigneeInput;
   cycle?: CycleInput;
   type?: IssueType;
   limit: number;
+  cursor?: string;
+};
+
+export type SearchIssuesInput = ListIssuesInput & { query: string };
+
+export type IssueSearchTerms = {
+  /** Issue number when the query is a key such as REL-42, 42, or #42. */
+  number: number | null;
+  /** Words that must each appear in the title or description. */
+  words: string[];
 };
 
 const DEFAULT_LIST_LIMIT = 50;
 const MAX_LIST_LIMIT = 100;
+const MAX_STATUS_FILTERS = 20;
+const MAX_CURSOR_LENGTH = 512;
+export const SEARCH_QUERY_MAX = 200;
+const MAX_SEARCH_WORDS = 10;
+const STATUS_OPEN = "open";
+const STATUS_CLOSED = "closed";
+const STATUS_ALL = "all";
 const CLEAR_ASSIGNEE = new Set(["none", "unassigned", "nobody", "no one"]);
 const CLEAR_CYCLE = new Set(["none", "no cycle", "unassigned"]);
 const ACTIVE_CYCLE = new Set(["active", "current"]);
@@ -234,20 +253,117 @@ export function parseListIssuesArgs(args: unknown): FieldResult<ListIssuesInput>
   if (!args || typeof args !== "object" || Array.isArray(args)) {
     return { ok: false, error: "Tool arguments must be an object." };
   }
-  const record = args as Record<string, unknown>;
-  const input: ListIssuesInput = { limit: DEFAULT_LIST_LIMIT };
   const errors: string[] = [];
+  const input = readListFilters(args as Record<string, unknown>, errors);
+  if (errors.length) return { ok: false, error: joinProblems(errors) };
+  return { ok: true, value: input };
+}
+
+/** Parse search_issues: the list filters plus a required query. */
+export function parseSearchIssuesArgs(args: unknown): FieldResult<SearchIssuesInput> {
+  if (args === undefined) args = {};
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    return { ok: false, error: "Tool arguments must be an object." };
+  }
+  const record = args as Record<string, unknown>;
+  const errors: string[] = [];
+  const input = readListFilters(record, errors);
+  let query = "";
+  if (typeof record.query !== "string" || !record.query.trim()) {
+    errors.push("Query is required: an issue key such as REL-42, or words from a title or description.");
+  } else {
+    query = record.query.trim().replace(/\s+/g, " ");
+    if (query.length > SEARCH_QUERY_MAX) {
+      errors.push(`Query must be ${SEARCH_QUERY_MAX} characters or fewer.`);
+    }
+  }
+  if (errors.length) return { ok: false, error: joinProblems(errors) };
+  return { ok: true, value: { ...input, query } };
+}
+
+/**
+ * Split a search query into an issue number and words. A key only counts as a
+ * number when its prefix is this workspace's, so OPS-42 does not find REL-42.
+ */
+export function parseSearchTerms(query: string, prefix: string): IssueSearchTerms {
+  const trimmed = query.trim();
+  const key = /^(?:([a-z][a-z0-9]*)-|#)?(\d+)$/i.exec(trimmed);
+  let number: number | null = null;
+  if (key && (!key[1] || samePrefix(prefix, key[1]))) {
+    const value = Number(key[2]);
+    if (Number.isSafeInteger(value) && value > 0) number = value;
+  }
+  const words = uniqueNames(trimmed.split(/\s+/))
+    .map((word) => word.toLowerCase())
+    .slice(0, MAX_SEARCH_WORDS);
+  return { number, words };
+}
+
+/** Escape LIKE wildcards so user text matches literally. */
+export function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+/**
+ * Status ids to list, or null for every status. With no name given, this uses
+ * the fallback: open leaves out done and canceled work, like the board's
+ * completed split. Several names select any of them. A status actually named
+ * open, closed, or all wins over the keyword.
+ */
+export function resolveStatusFilter(
+  rows: { id: string; name: string; type: string }[],
+  status: string[] | string | undefined,
+  fallback: "open" | "all" = STATUS_OPEN
+): FieldResult<string[] | null> {
+  const names =
+    status === undefined ? [fallback] : typeof status === "string" ? [status] : status;
+  const ids = new Set<string>();
+  const missing: string[] = [];
+  for (const raw of names.flatMap((name) => splitStatusName(rows, name))) {
+    const match = rows.filter((row) => sameName(row.name, raw));
+    if (match.length) {
+      for (const row of match) ids.add(row.id);
+      continue;
+    }
+    const keyword = raw.trim().toLowerCase();
+    if (keyword === STATUS_ALL) return { ok: true, value: null };
+    if (keyword === STATUS_OPEN || keyword === STATUS_CLOSED) {
+      for (const row of rows) {
+        if (isCompletedStatusType(row.type) === (keyword === STATUS_CLOSED)) ids.add(row.id);
+      }
+      continue;
+    }
+    missing.push(raw.trim());
+  }
+  if (missing.length) return { ok: false, error: missingStatuses(rows, missing) };
+  return { ok: true, value: rows.filter((row) => ids.has(row.id)).map((row) => row.id) };
+}
+
+/** Human description of the status filter, for list headers. */
+export function describeStatusFilter(status: string[] | undefined, fallback: "open" | "all"): string {
+  const names = status ?? [fallback];
+  return names
+    .map((name) => {
+      const keyword = name.trim().toLowerCase();
+      if (keyword === STATUS_OPEN) return "open (not Done or Canceled)";
+      if (keyword === STATUS_CLOSED) return "closed (Done or Canceled)";
+      if (keyword === STATUS_ALL) return "any";
+      return name.trim();
+    })
+    .join(" or ");
+}
+
+function readListFilters(record: Record<string, unknown>, errors: string[]): ListIssuesInput {
+  const input: ListIssuesInput = { limit: DEFAULT_LIST_LIMIT };
 
   const workspace = optionalText(record, "workspace");
   if (!workspace.ok) errors.push(workspace.error);
   else if (workspace.value) input.workspace = workspace.value;
 
   if (!isBlankFilter(record.status)) {
-    if (typeof record.status !== "string") {
-      errors.push("Status must be a name, such as Todo or In Progress.");
-    } else {
-      input.status = record.status.trim();
-    }
+    const status = parseStatusNames(record.status);
+    if (!status.ok) errors.push(status.error);
+    else if (status.value.length) input.status = status.value;
   }
 
   if (!isBlankFilter(record.assignee)) {
@@ -277,33 +393,47 @@ export function parseListIssuesArgs(args: unknown): FieldResult<ListIssuesInput>
     }
   }
 
-  if (errors.length) return { ok: false, error: joinProblems(errors) };
-  return { ok: true, value: input };
+  if (!isBlankFilter(record.cursor)) {
+    if (typeof record.cursor !== "string" || record.cursor.length > MAX_CURSOR_LENGTH) {
+      errors.push("Cursor must be the value returned by the previous page.");
+    } else {
+      input.cursor = record.cursor.trim();
+    }
+  }
+
+  return input;
 }
 
-/**
- * Status ids to list, or null for every status. With no name given, this leaves
- * out done and canceled work.
- */
-export function resolveStatusFilter(
-  rows: { id: string; name: string; type: string }[],
-  status: string | undefined
-): FieldResult<string[] | null> {
-  if (status === undefined) {
-    return {
-      ok: true,
-      value: rows
-        .filter((row) => row.type !== "done" && row.type !== "canceled")
-        .map((row) => row.id),
-    };
+function parseStatusNames(value: unknown): FieldResult<string[]> {
+  const error = "Status must be a name such as Todo, a list of names, open, closed, or all.";
+  const list = Array.isArray(value) ? value : [value];
+  if (!list.every((item) => typeof item === "string")) return { ok: false, error };
+  const names = uniqueNames(list as string[]);
+  if (names.length > MAX_STATUS_FILTERS) {
+    return { ok: false, error: `Pass at most ${MAX_STATUS_FILTERS} statuses.` };
   }
-  const needle = status.trim().toLowerCase();
-  if (needle === "all" && !rows.some((row) => row.name.trim().toLowerCase() === needle)) {
-    return { ok: true, value: null };
-  }
-  const match = matchByName(rows, status, "status");
-  if (!match.ok) return match;
-  return { ok: true, value: [match.value.id] };
+  return { ok: true, value: names };
+}
+
+/** "Todo, In Progress" means two statuses unless a status is named exactly that. */
+function splitStatusName(rows: { name: string }[], name: string): string[] {
+  if (!name.includes(",") || rows.some((row) => sameName(row.name, name))) return [name];
+  return name
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function sameName(stored: string, given: string): boolean {
+  return stored.trim().toLowerCase() === given.trim().toLowerCase();
+}
+
+function missingStatuses(rows: { name: string }[], missing: string[]): string {
+  const names = uniqueNames(rows.map((row) => row.name));
+  if (!names.length) return "This workspace has no statuses.";
+  const quoted = missing.map((name) => `"${name}"`).join(", ");
+  const noun = missing.length === 1 ? "status" : "statuses";
+  return `No ${noun} named ${quoted}. Available: ${names.join(", ")}. You can also pass open (not Done or Canceled), closed, or all.`;
 }
 
 export function cleanTitle(value: string): FieldResult<string> {
