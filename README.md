@@ -214,7 +214,11 @@ calls `get_issue` for the title, description, comments, and attachments, and
 `get_attachment` to refetch one file. Images are returned inline. Videos stay
 as URLs. Ask for "tickets in Todo" or "my tickets" and Cursor calls
 `list_issues`, which filters by status, assignee, cycle, or type and hides Done
-and Canceled unless you name them. With write access, `create_issue` and
+and Canceled unless you name them. Status takes one or more names, or `open`,
+`closed`, or `all`. `search_issues` finds tickets by key (`REL-42`) or by words
+in the title or description, with the same filters. Both are read-only, list
+key, title, status, priority, assignee, URL, and last updated time, newest
+first, and return up to 100 per page with a cursor for the next. With write access, `create_issue` and
 `update_issue` write tickets.
 Descriptions are markdown (`#` headings, `-` bullets, `1.` lists, `- [ ]`
 checkboxes, quotes, and fenced code) and render in the issue editor.
