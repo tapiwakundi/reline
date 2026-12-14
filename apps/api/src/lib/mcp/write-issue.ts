@@ -378,7 +378,7 @@ function samePrefix(stored: string, given: string): boolean {
   return stored.toLowerCase() === given.toLowerCase();
 }
 
-async function workspaceContext(
+export async function workspaceContext(
   userId: string,
   workspace: WorkspaceRow,
   membership: MembershipRow

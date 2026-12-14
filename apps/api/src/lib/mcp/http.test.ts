@@ -137,12 +137,13 @@ describe("MCP HTTP", () => {
         "create_issue",
         "update_issue",
         "create_attachment_upload",
+        "add_comment",
       ]
     );
     const writeTools = body.result.tools.filter((tool) => !tool.annotations.readOnlyHint);
     assert.deepEqual(
       writeTools.map((tool) => tool.name),
-      ["create_issue", "update_issue", "create_attachment_upload"]
+      ["create_issue", "update_issue", "create_attachment_upload", "add_comment"]
     );
 
     const initialize = await handleMcpHttpRequest(
