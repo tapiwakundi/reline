@@ -78,6 +78,47 @@ const ATTACHMENTS_PROPERTY = {
   },
 } as const;
 
+const ISSUE_FILTER_PROPERTIES = {
+  status: {
+    anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
+    description:
+      "One status name or a list of names in that workspace, such as Todo or [\"Todo\", \"In Progress\"]. Issues in any of them match. Pass open for everything not Done or Canceled, closed for Done or Canceled, or all for every status.",
+  },
+  assignee: {
+    type: "string",
+    description:
+      "Member name, first name, or email, or me for the signed-in user. Pass none for unassigned issues. Leave it out to include everyone.",
+  },
+  cycle: {
+    type: "string",
+    description:
+      "Cycle name or number, such as Sprint 3 or 3, or active for the current cycle. Pass none for issues outside a cycle.",
+  },
+  type: {
+    type: "string",
+    description: "epic, story, task, or bug.",
+  },
+  workspace: {
+    type: "string",
+    description:
+      "Workspace slug, such as acme. Required when the user belongs to more than one workspace and has not set a default.",
+  },
+  limit: {
+    type: "integer",
+    minimum: 1,
+    description: "Issues per page. Defaults to 50. Values above 100 return 100.",
+  },
+  cursor: {
+    type: "string",
+    description:
+      "Cursor from the previous page, to get the next one. Keep every other argument the same.",
+  },
+} as const;
+
+/** Added to both scopes' instructions. */
+const ISSUE_LIST_INSTRUCTIONS =
+  "For \"my tickets\" call list_issues with assignee me; add status for \"my open tickets\" (open) or \"my In Progress tickets\" (In Progress). Status accepts several names. Call search_issues to find tickets by key or by words in the title or description. When a result says more issues remain, call again with its cursor until you have them all.";
+
 const ATTACHMENTS_GUIDE = `Images (jpeg, png, gif, webp, avif) and videos (mp4, webm, mov), up to ${MAX_ATTACHMENTS} files, each under ${MAX_MCP_ATTACHMENT_BYTES / (1024 * 1024)} MB and ${MAX_MCP_ATTACHMENTS_TOTAL_BYTES / (1024 * 1024)} MB together. The file type is read from the contents. Each item needs exactly one of url, upload, or data.`;
 
 const TOOLS = [
@@ -119,44 +160,60 @@ const TOOLS = [
     name: "list_issues",
     title: "List issues",
     description:
-      "List issues in a workspace, filtered by status, assignee, cycle, or type. Use this when the user asks which tickets exist, such as tickets in Todo, my tickets, or what is in the current cycle. Returns one line per issue with its key, title, status, priority, assignee, and URL, most recently updated first. Call get_issue for descriptions and comments. Read-only.",
+      "List issues in a workspace, filtered by status, assignee, cycle, or type. Use this when the user asks which tickets exist, such as my tickets, my open tickets, my In Progress tickets, tickets in Todo, or what is in the current cycle. Returns one line per issue with its key, title, status, priority, assignee, last updated time, and URL, most recently updated first. Results come in pages; when more remain, the text gives a cursor for the next page. Call get_issue for descriptions and comments. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
         status: {
-          type: "string",
-          description:
-            "Status name in that workspace, such as Backlog, Todo, In Progress, Done, or Canceled. Leave it out to hide Done and Canceled issues. Pass all to include every status.",
+          ...ISSUE_FILTER_PROPERTIES.status,
+          description: `${ISSUE_FILTER_PROPERTIES.status.description} Leave it out to hide Done and Canceled issues (the same as open).`,
         },
-        assignee: {
-          type: "string",
-          description:
-            "Member name, first name, or email, or me. Pass none for unassigned issues. Leave it out to include everyone.",
-        },
-        cycle: {
-          type: "string",
-          description:
-            "Cycle name or number, such as Sprint 3 or 3, or active for the current cycle. Pass none for issues outside a cycle.",
-        },
-        type: {
-          type: "string",
-          description: "epic, story, task, or bug.",
-        },
-        workspace: {
-          type: "string",
-          description:
-            "Workspace slug, such as acme. Required when the user belongs to more than one workspace and has not set a default.",
-        },
-        limit: {
-          type: "integer",
-          minimum: 1,
-          description: "Most issues to return. Defaults to 50. Values above 100 return 100.",
-        },
+        assignee: ISSUE_FILTER_PROPERTIES.assignee,
+        cycle: ISSUE_FILTER_PROPERTIES.cycle,
+        type: ISSUE_FILTER_PROPERTIES.type,
+        workspace: ISSUE_FILTER_PROPERTIES.workspace,
+        limit: ISSUE_FILTER_PROPERTIES.limit,
+        cursor: ISSUE_FILTER_PROPERTIES.cursor,
       },
       additionalProperties: false,
     },
     annotations: {
       title: "List issues",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    requiresWrite: false,
+  },
+  {
+    name: "search_issues",
+    title: "Search issues",
+    description:
+      "Search issues in a workspace by issue key (such as REL-42) or by words in the title or description, optionally narrowed by status, assignee, cycle, or type. Every word must appear. Returns the same one-line summaries as list_issues, most recently updated first, with a cursor when more pages remain. Includes Done and Canceled issues unless status says otherwise. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "Issue key such as REL-42, or words to find in titles and descriptions.",
+        },
+        status: {
+          ...ISSUE_FILTER_PROPERTIES.status,
+          description: `${ISSUE_FILTER_PROPERTIES.status.description} Leave it out to search every status.`,
+        },
+        assignee: ISSUE_FILTER_PROPERTIES.assignee,
+        cycle: ISSUE_FILTER_PROPERTIES.cycle,
+        type: ISSUE_FILTER_PROPERTIES.type,
+        workspace: ISSUE_FILTER_PROPERTIES.workspace,
+        limit: ISSUE_FILTER_PROPERTIES.limit,
+        cursor: ISSUE_FILTER_PROPERTIES.cursor,
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    annotations: {
+      title: "Search issues",
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
@@ -389,6 +446,47 @@ const TOOLS = [
     },
     requiresWrite: true,
   },
+  {
+    name: "add_comment",
+    title: "Add comment",
+    description:
+      "Post a comment on a Reline issue as the signed-in user. Pass the issue URL or key and the comment body. The body uses the same markdown as the comment editor and renders the same way in the app. Mention teammates as @Name. Teammates are notified as if the comment was posted from the app. Does not change the issue's title, description, status, or other fields. Returns the comment ID, author, timestamp, and issue URL.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: {
+          type: "string",
+          description:
+            "Full Reline issue URL, for example https://example.com/acme/issue/REL-42. Prefer this when the user shares a link.",
+        },
+        identifier: {
+          type: "string",
+          description: "Issue key such as REL-42, when a URL was not provided.",
+        },
+        workspace: {
+          type: "string",
+          description:
+            "Workspace slug. Use this with identifier when the key exists in more than one workspace.",
+        },
+        body: {
+          type: "string",
+          description:
+            "Comment text. Cannot be empty. " +
+            ISSUE_DESCRIPTION_GUIDE,
+        },
+      },
+      required: ["body"],
+      additionalProperties: false,
+    },
+    annotations: {
+      title: "Add comment",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    requiresWrite: true,
+  },
 ] as const;
 
 export function listTools(scope: McpScope) {
@@ -404,7 +502,8 @@ export function listTools(scope: McpScope) {
 }
 
 export function instructionsFor(scope: McpScope): string {
-  return scope === MCP_WRITE_SCOPE ? MCP_WRITE_INSTRUCTIONS : MCP_READ_INSTRUCTIONS;
+  const base = scope === MCP_WRITE_SCOPE ? MCP_WRITE_INSTRUCTIONS : MCP_READ_INSTRUCTIONS;
+  return `${base} ${ISSUE_LIST_INSTRUCTIONS}`;
 }
 
 export async function handleMcpMessage(

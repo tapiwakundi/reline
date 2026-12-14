@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { formatIssue, formatIssueList, selectEmbedded } from "./format";
+import { formatIssue, formatIssueList, selectEmbedded, type IssueListPage } from "./format";
 import type { McpIssue, McpIssueListItem } from "./types";
 
 const issue: McpIssue = {
@@ -93,6 +93,7 @@ describe("formatIssueList", () => {
     priorityLabel: "High",
     assigneeName: "Ada Lovelace",
     url: "https://app.example.com/acme/issue/REL-42",
+    updatedAt: "2026-12-14T10:00:00.000Z",
   };
   const unassigned: McpIssueListItem = {
     identifier: "REL-7",
@@ -101,32 +102,72 @@ describe("formatIssueList", () => {
     priorityLabel: "No priority",
     assigneeName: null,
     url: null,
+    updatedAt: "2026-12-01T08:30:00.000Z",
   };
+  const page = (patch: Partial<IssueListPage> = {}): IssueListPage => ({
+    total: 2,
+    offset: 0,
+    nextCursor: null,
+    tool: "list_issues",
+    filters: [],
+    ...patch,
+  });
 
-  it("writes one line per issue with its count", () => {
+  it("writes one line per issue with its count and updated time", () => {
     assert.equal(
-      formatIssueList([assigned, unassigned], 2, workspace),
+      formatIssueList([assigned, unassigned], page(), workspace),
       [
         "2 issues in Acme (acme), most recently updated first:",
-        "REL-42 · Fix login redirect · Todo · High · Ada Lovelace · https://app.example.com/acme/issue/REL-42",
-        "REL-7 · Tidy settings · Backlog · No priority · Unassigned",
+        "REL-42 · Fix login redirect · Todo · High · Ada Lovelace · updated 2026-12-14T10:00:00.000Z · https://app.example.com/acme/issue/REL-42",
+        "REL-7 · Tidy settings · Backlog · No priority · Unassigned · updated 2026-12-01T08:30:00.000Z",
       ].join("\n")
     );
   });
 
-  it("says how many issues were cut off", () => {
-    const text = formatIssueList([assigned], 132, workspace);
-    assert.match(text, /^Showing 1 of 132 issues in Acme \(acme\)/);
+  it("names the filters in effect", () => {
+    const text = formatIssueList(
+      [assigned],
+      page({ total: 1, filters: ["assignee you", "status In Progress or Todo"] }),
+      workspace
+    );
+    assert.match(text, /^Filters: assignee you; status In Progress or Todo\.$/m);
   });
 
-  it("says when nothing matched", () => {
+  it("numbers the page and gives the cursor for the next one", () => {
+    const text = formatIssueList(
+      [assigned, unassigned],
+      page({ total: 132, offset: 50, nextCursor: "abc", tool: "search_issues" }),
+      workspace
+    );
+    assert.match(text, /^Showing 51–52 of 132 issues in Acme \(acme\)/);
+    assert.match(text, /call search_issues again with the same filters and cursor "abc"/);
+  });
+
+  it("leaves out the cursor line on the last page", () => {
+    const text = formatIssueList([assigned], page({ total: 51, offset: 50 }), workspace);
+    assert.match(text, /^Showing 51 of 51 issues/);
+    assert.doesNotMatch(text, /cursor/);
+  });
+
+  it("says when nothing matched, with the filters", () => {
     assert.equal(
-      formatIssueList([], 0, workspace),
+      formatIssueList([], page({ total: 0 }), workspace),
       "No issues match those filters in Acme (acme)."
+    );
+    assert.equal(
+      formatIssueList([], page({ total: 0, filters: ["assignee you"] }), workspace),
+      ["No issues match those filters in Acme (acme).", "Filters: assignee you."].join("\n")
+    );
+  });
+
+  it("says when a cursor runs past the end", () => {
+    assert.match(
+      formatIssueList([], page({ total: 4, offset: 4 }), workspace),
+      /No more issues in Acme \(acme\)/
     );
   });
 
   it("uses the singular for one issue", () => {
-    assert.match(formatIssueList([assigned], 1, workspace), /^1 issue in Acme/);
+    assert.match(formatIssueList([assigned], page({ total: 1 }), workspace), /^1 issue in Acme/);
   });
 });

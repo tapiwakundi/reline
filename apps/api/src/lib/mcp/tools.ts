@@ -6,7 +6,7 @@ import {
   selectEmbedded,
 } from "@/lib/mcp/format";
 import { embedImages } from "@/lib/mcp/images";
-import { listIssuesTool } from "@/lib/mcp/list-issues";
+import { listIssuesTool, searchIssuesTool } from "@/lib/mcp/list-issues";
 import { loadAttachmentForUser, loadIssueForUser } from "@/lib/mcp/load-issue";
 import { parseIssueRef } from "@/lib/mcp/parse-link";
 import {
@@ -18,6 +18,7 @@ import {
   type McpScope,
   type McpToolResult,
 } from "@/lib/mcp/types";
+import { addCommentTool } from "@/lib/mcp/add-comment";
 import { createAttachmentUploadTool } from "@/lib/mcp/attachment-upload";
 import { createIssueTool, updateIssueTool } from "@/lib/mcp/write-issue";
 
@@ -96,6 +97,7 @@ export async function callMcpTool(
 ): Promise<McpToolResult> {
   if (name === "get_issue") return getIssueTool(actor.id, args);
   if (name === "list_issues") return listIssuesTool(actor.id, args);
+  if (name === "search_issues") return searchIssuesTool(actor.id, args);
   if (name === "get_attachment") return getAttachmentTool(actor.id, args);
   if (
     name === "create_issue" ||
@@ -106,6 +108,10 @@ export async function callMcpTool(
     if (name === "create_issue") return createIssueTool(actor.id, args);
     if (name === "create_attachment_upload") return createAttachmentUploadTool(actor.id, args);
     return updateIssueTool(actor.id, args);
+  }
+  if (name === "add_comment") {
+    if (actor.scope !== MCP_WRITE_SCOPE) return toolError(MCP_READ_ONLY_TOKEN_MESSAGE);
+    return addCommentTool(actor.id, args);
   }
   return toolError("Unknown tool.");
 }

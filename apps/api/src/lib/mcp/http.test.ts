@@ -132,16 +132,18 @@ describe("MCP HTTP", () => {
       [
         "get_issue",
         "list_issues",
+        "search_issues",
         "get_attachment",
         "create_issue",
         "update_issue",
         "create_attachment_upload",
+        "add_comment",
       ]
     );
     const writeTools = body.result.tools.filter((tool) => !tool.annotations.readOnlyHint);
     assert.deepEqual(
       writeTools.map((tool) => tool.name),
-      ["create_issue", "update_issue", "create_attachment_upload"]
+      ["create_issue", "update_issue", "create_attachment_upload", "add_comment"]
     );
 
     const initialize = await handleMcpHttpRequest(
@@ -202,6 +204,74 @@ describe("MCP HTTP", () => {
       );
       const initBody = (await initialize.json()) as { result: { instructions: string } };
       assert.match(initBody.result.instructions, /list_issues/, scope);
+    }
+  });
+
+  it("offers search_issues and paged list_issues to read tokens", async () => {
+    const tools = listTools("read");
+    assert.deepEqual(
+      tools.map((tool) => tool.name),
+      ["get_issue", "list_issues", "search_issues", "get_attachment"]
+    );
+    const search = tools.find((tool) => tool.name === "search_issues");
+    const list = tools.find((tool) => tool.name === "list_issues");
+    assert.ok(search && list);
+    assert.equal(search.annotations.readOnlyHint, true);
+    assert.deepEqual((search.inputSchema as { required?: string[] }).required, ["query"]);
+    for (const tool of [search, list]) {
+      const properties = tool.inputSchema.properties as Record<string, unknown>;
+      for (const key of ["status", "assignee", "workspace", "limit", "cursor"]) {
+        assert.ok(key in properties, `${tool.name} ${key}`);
+      }
+      assert.match(JSON.stringify(properties.status), /"array"/, tool.name);
+    }
+  });
+
+  it("runs search_issues on a read token and tells clients about it", async () => {
+    let called: { name: string; args: unknown } | null = null;
+    const response = await handleMcpHttpRequest(
+      post(
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "search_issues",
+            arguments: { query: "REL-42", assignee: "me", status: ["Todo", "In Progress"] },
+          },
+        },
+        { authorization: "Bearer rel_test", accept: "application/json" }
+      ),
+      deps({
+        callTool: async (_actor, name, args) => {
+          called = { name, args };
+          return { content: [{ type: "text", text: "1 issue" }] };
+        },
+      })
+    );
+    const body = (await response.json()) as { result: { isError: boolean } };
+    assert.equal(body.result.isError, false);
+    assert.deepEqual(called, {
+      name: "search_issues",
+      args: { query: "REL-42", assignee: "me", status: ["Todo", "In Progress"] },
+    });
+
+    for (const scope of ["read", "write"] as const) {
+      const initialize = await handleMcpHttpRequest(
+        post(
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "initialize",
+            params: { protocolVersion: "2025-03-26" },
+          },
+          { authorization: "Bearer rel_test", accept: "application/json" }
+        ),
+        deps({}, scope)
+      );
+      const initBody = (await initialize.json()) as { result: { instructions: string } };
+      assert.match(initBody.result.instructions, /search_issues/, scope);
+      assert.match(initBody.result.instructions, /cursor/, scope);
     }
   });
 

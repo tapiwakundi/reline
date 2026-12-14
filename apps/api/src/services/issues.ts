@@ -846,7 +846,7 @@ export async function addComment(
   const { workspace, user } = ctx;
   await ownedIssue(issueId, workspace.id);
   const trimmed = body.trim();
-  if (!trimmed && !attachmentInput?.length) return;
+  if (!trimmed && !attachmentInput?.length) return undefined;
 
   const source = slack?.source ?? "app";
 
@@ -875,7 +875,7 @@ export async function addComment(
     .onConflictDoNothing()
     .returning();
   const comment = inserted[0];
-  if (!comment) return;
+  if (!comment) return undefined;
 
   if (attachmentInput?.length) {
     await insertAttachments(attachmentInput, {
@@ -924,6 +924,7 @@ export async function addComment(
       })
     );
   }
+  return comment;
 }
 
 export async function deleteComment(

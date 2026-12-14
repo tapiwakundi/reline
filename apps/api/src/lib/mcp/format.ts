@@ -76,19 +76,43 @@ export function formatIssue(issue: McpIssue, embedded: Set<string>): string {
   return lines.filter((line) => line !== null).join("\n");
 }
 
+export type IssueListPage = {
+  /** Issues matching the filters across every page. */
+  total: number;
+  /** Issues shown on earlier pages. */
+  offset: number;
+  /** Cursor for the next page, or null on the last page. */
+  nextCursor: string | null;
+  /** Tool to call again for the next page. */
+  tool: string;
+  /** Filters in effect, such as "assignee: you". */
+  filters: string[];
+};
+
 export function formatIssueList(
   items: McpIssueListItem[],
-  total: number,
+  page: IssueListPage,
   workspace: { name: string; slug: string }
 ): string {
   const where = `${workspace.name} (${workspace.slug})`;
-  if (!total) return `No issues match those filters in ${where}.`;
+  const filters = page.filters.length ? `Filters: ${page.filters.join("; ")}.` : null;
+  if (!page.total) {
+    return [`No issues match those filters in ${where}.`, filters]
+      .filter((line) => line !== null)
+      .join("\n");
+  }
+  if (!items.length) {
+    return `No more issues in ${where}. All ${page.total} matching issues were on earlier pages.`;
+  }
+  const first = page.offset + 1;
+  const last = page.offset + items.length;
   const count =
-    items.length < total
-      ? `Showing ${items.length} of ${total} issues`
-      : `${total} ${total === 1 ? "issue" : "issues"}`;
+    items.length < page.total
+      ? `Showing ${first === last ? first : `${first}–${last}`} of ${page.total} issues`
+      : `${page.total} ${page.total === 1 ? "issue" : "issues"}`;
   return [
     `${count} in ${where}, most recently updated first:`,
+    filters,
     ...items.map((item) =>
       [
         item.identifier,
@@ -96,10 +120,16 @@ export function formatIssueList(
         item.statusName,
         item.priorityLabel,
         item.assigneeName ?? "Unassigned",
+        `updated ${item.updatedAt}`,
         ...(item.url ? [item.url] : []),
       ].join(" · ")
     ),
-  ].join("\n");
+    page.nextCursor
+      ? `More issues: call ${page.tool} again with the same filters and cursor "${page.nextCursor}".`
+      : null,
+  ]
+    .filter((line) => line !== null)
+    .join("\n");
 }
 
 export function formatAttachment(attachment: McpAttachment, embedded: boolean): string {
