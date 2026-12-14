@@ -389,6 +389,47 @@ const TOOLS = [
     },
     requiresWrite: true,
   },
+  {
+    name: "add_comment",
+    title: "Add comment",
+    description:
+      "Post a comment on a Reline issue as the signed-in user. Pass the issue URL or key and the comment body. The body uses the same markdown as the comment editor and renders the same way in the app. Mention teammates as @Name. Teammates are notified as if the comment was posted from the app. Does not change the issue's title, description, status, or other fields. Returns the comment ID, author, timestamp, and issue URL.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: {
+          type: "string",
+          description:
+            "Full Reline issue URL, for example https://example.com/acme/issue/REL-42. Prefer this when the user shares a link.",
+        },
+        identifier: {
+          type: "string",
+          description: "Issue key such as REL-42, when a URL was not provided.",
+        },
+        workspace: {
+          type: "string",
+          description:
+            "Workspace slug. Use this with identifier when the key exists in more than one workspace.",
+        },
+        body: {
+          type: "string",
+          description:
+            "Comment text. Cannot be empty. " +
+            ISSUE_DESCRIPTION_GUIDE,
+        },
+      },
+      required: ["body"],
+      additionalProperties: false,
+    },
+    annotations: {
+      title: "Add comment",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    requiresWrite: true,
+  },
 ] as const;
 
 export function listTools(scope: McpScope) {

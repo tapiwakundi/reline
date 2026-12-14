@@ -218,6 +218,9 @@ and Canceled unless you name them. With write access, `create_issue` and
 `update_issue` write tickets.
 Descriptions are markdown (`#` headings, `-` bullets, `1.` lists, `- [ ]`
 checkboxes, quotes, and fenced code) and render in the issue editor.
+`add_comment` posts a comment as you on an issue URL or key, using the same
+markdown as the comment editor. It notifies teammates and mirrors to Slack like
+a comment from the app, and leaves the issue's fields alone.
 
 Both take screenshots and videos as attachments. For a local file the client
 calls `create_attachment_upload`, PUTs the file to the link it returns (curl
