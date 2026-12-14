@@ -1,4 +1,3 @@
-import { isCompletedStatusType } from "@reline/shared";
 import { and, count, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { issues, statuses, user } from "@/db/schema";
@@ -61,8 +60,8 @@ async function runIssueQuery(
   input: ListIssuesInput,
   mode: IssueQueryMode
 ): Promise<McpToolResult> {
-  // A key like REL-42 should find the ticket even when it is Done.
-  const fallback = mode.tool === "search_issues" ? "all" : "open";
+  // Every status by default, like the web app's My issues page.
+  const fallback = "all";
   try {
     const target = await membershipForUser(userId, input.workspace);
     if (!target.ok) return toolError(target.error);
@@ -121,12 +120,7 @@ async function runIssueQuery(
         )
       : where;
 
-    const closedIds = statusRows
-      .filter((row) => isCompletedStatusType(row.type))
-      .map((row) => row.id);
-    const countHidden = mode.tool === "list_issues" && !input.status && !cursor && closedIds.length > 0;
-
-    const [rows, totals, hidden, assigneeRow] = await Promise.all([
+    const [rows, totals, assigneeRow] = await Promise.all([
       db
         .select({
           number: issues.number,
@@ -144,12 +138,6 @@ async function runIssueQuery(
         .orderBy(desc(issues.updatedAt), desc(issues.number))
         .limit(input.limit + 1),
       db.select({ value: count() }).from(issues).where(where),
-      countHidden
-        ? db
-            .select({ value: count() })
-            .from(issues)
-            .where(and(base, inArray(issues.statusId, closedIds)))
-        : Promise.resolve([]),
       assigneeId && input.assignee?.kind === "query"
         ? db.query.user.findFirst({ where: eq(user.id, assigneeId), columns: { name: true } })
         : Promise.resolve(undefined),
@@ -211,7 +199,6 @@ async function runIssueQuery(
               nextCursor,
               tool: mode.tool,
               filters,
-              hiddenClosed: hidden[0]?.value ?? 0,
             },
             workspace
           ),

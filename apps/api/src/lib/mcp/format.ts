@@ -87,8 +87,6 @@ export type IssueListPage = {
   tool: string;
   /** Filters in effect, such as "assignee: you". */
   filters: string[];
-  /** Done or Canceled issues left out by the default open filter. */
-  hiddenClosed?: number;
 };
 
 export function formatIssueList(
@@ -98,11 +96,8 @@ export function formatIssueList(
 ): string {
   const where = `${workspace.name} (${workspace.slug})`;
   const filters = page.filters.length ? `Filters: ${page.filters.join("; ")}.` : null;
-  const hidden = page.hiddenClosed
-    ? `${page.hiddenClosed} Done or Canceled ${page.hiddenClosed === 1 ? "issue is" : "issues are"} hidden. Pass status all to include ${page.hiddenClosed === 1 ? "it" : "them"}.`
-    : null;
   if (!page.total) {
-    return [`No issues match those filters in ${where}.`, filters, hidden]
+    return [`No issues match those filters in ${where}.`, filters]
       .filter((line) => line !== null)
       .join("\n");
   }
@@ -132,7 +127,6 @@ export function formatIssueList(
     page.nextCursor
       ? `More issues: call ${page.tool} again with the same filters and cursor "${page.nextCursor}".`
       : null,
-    hidden,
   ]
     .filter((line) => line !== null)
     .join("\n");

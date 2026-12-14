@@ -155,18 +155,9 @@ describe("formatIssueList", () => {
       "No issues match those filters in Acme (acme)."
     );
     assert.equal(
-      formatIssueList([], page({ total: 0, filters: ["assignee you"], hiddenClosed: 3 }), workspace),
-      [
-        "No issues match those filters in Acme (acme).",
-        "Filters: assignee you.",
-        "3 Done or Canceled issues are hidden. Pass status all to include them.",
-      ].join("\n")
+      formatIssueList([], page({ total: 0, filters: ["assignee you"] }), workspace),
+      ["No issues match those filters in Acme (acme).", "Filters: assignee you."].join("\n")
     );
-  });
-
-  it("notes hidden Done and Canceled issues after the list", () => {
-    const text = formatIssueList([assigned], page({ total: 1, hiddenClosed: 1 }), workspace);
-    assert.match(text, /1 Done or Canceled issue is hidden\. Pass status all to include it\.$/);
   });
 
   it("says when a cursor runs past the end", () => {

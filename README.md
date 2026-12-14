@@ -213,8 +213,8 @@ issue link such as `https://<your-web-app>/acme/issue/REL-42` in chat. Cursor
 calls `get_issue` for the title, description, comments, and attachments, and
 `get_attachment` to refetch one file. Images are returned inline. Videos stay
 as URLs. Ask for "tickets in Todo" or "my tickets" and Cursor calls
-`list_issues`, which filters by status, assignee, cycle, or type and hides Done
-and Canceled unless you name them. Status takes one or more names, or `open`,
+`list_issues`, which filters by status, assignee, cycle, or type and includes
+every status unless you name some. Status takes one or more names, or `open`,
 `closed`, or `all`. `search_issues` finds tickets by key (`REL-42`) or by words
 in the title or description, with the same filters. Both are read-only, list
 key, title, status, priority, assignee, URL, and last updated time, newest
