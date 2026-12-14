@@ -10,9 +10,12 @@ import {
 } from "@/components/selection-toolbar";
 import {
   blockIsWrapped,
+  deleteVisibleRange,
   parseBlocks,
   reduceEditor,
   serializeBlocks,
+  type Block,
+  type BlockPoint,
   type BlockType,
 } from "@/lib/editor-document";
 import type { Member } from "@/lib/types";
@@ -122,6 +125,34 @@ export function ReadableDescription({
     });
   }
 
+  /**
+   * Delete or Backspace removes what is highlighted: the exact characters of a
+   * dragged selection, or the whole blocks of a keyboard or shift-click one.
+   */
+  function deleteSelection() {
+    const blocks = parseBlocks(text);
+    let next: Block[] | null = null;
+    if (textSelected) {
+      const root = rootRef.current;
+      const sel = window.getSelection();
+      if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      const start = pointFromBoundary(root, range.startContainer, range.startOffset);
+      const end = pointFromBoundary(root, range.endContainer, range.endOffset);
+      if (!start || !end) return;
+      next = deleteVisibleRange(blocks, start, end);
+    } else {
+      const result = reduceEditor(blocks, {
+        type: "delete-blocks",
+        blockIds: pickedIds(blocks),
+      });
+      next = result.handled ? result.blocks : null;
+    }
+    if (!next) return;
+    onChange(serializeBlocks(next));
+    clearSelection();
+  }
+
   function extendTo(index: number) {
     const anchor = anchorRef.current;
     const [from, to] = anchor <= index ? [anchor, index] : [index, anchor];
@@ -180,6 +211,16 @@ export function ReadableDescription({
         event.preventDefault();
         event.clipboardData.setData("text/plain", serializeBlocks(selected));
       }}
+      onCut={(event) => {
+        if (!selected.length) return;
+        const sel = window.getSelection();
+        event.preventDefault();
+        event.clipboardData.setData(
+          "text/plain",
+          sel && !sel.isCollapsed ? sel.toString() : serializeBlocks(selected)
+        );
+        deleteSelection();
+      }}
       onClick={(event) => {
         if (justSelected.current) {
           justSelected.current = false;
@@ -196,6 +237,11 @@ export function ReadableDescription({
         if (event.key === "Escape" && indexes) {
           event.preventDefault();
           clearSelection();
+          return;
+        }
+        if (indexes && (event.key === "Backspace" || event.key === "Delete")) {
+          event.preventDefault();
+          deleteSelection();
           return;
         }
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
@@ -272,6 +318,43 @@ function blockIndexFromNode(node: Node | null, root: HTMLElement): number | null
   if (!holder || !root.contains(holder)) return null;
   const value = Number(holder.getAttribute("data-block-index"));
   return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Where one end of the browser selection falls: which block, and how many of
+ * that block's visible characters come before it.
+ */
+function pointFromBoundary(
+  root: HTMLElement,
+  node: Node,
+  offset: number
+): BlockPoint | null {
+  const holders = Array.from(root.querySelectorAll<HTMLElement>("[data-block-index]"));
+  if (holders.length === 0 || !root.contains(node)) return null;
+  const el = node instanceof Element ? node : node.parentElement;
+  const holder = el?.closest<HTMLElement>("[data-block-index]");
+
+  if (!holder || !root.contains(holder)) {
+    // Between blocks: the selection stops at the edge of the nearest one.
+    const probe = document.createRange();
+    for (let index = 0; index < holders.length; index += 1) {
+      probe.selectNode(holders[index]!);
+      if (probe.comparePoint(node, offset) < 0) return { index, offset: 0 };
+    }
+    return { index: holders.length - 1, offset: Number.MAX_SAFE_INTEGER };
+  }
+
+  const index = Number(holder.getAttribute("data-block-index"));
+  if (!Number.isFinite(index)) return null;
+  const textEl = holder.querySelector<HTMLElement>("[data-block-text]");
+  if (!textEl) return { index, offset: 0 };
+  const probe = document.createRange();
+  probe.selectNodeContents(textEl);
+  const side = probe.comparePoint(node, offset);
+  if (side < 0) return { index, offset: 0 };
+  if (side > 0) return { index, offset: Number.MAX_SAFE_INTEGER };
+  probe.setEnd(node, offset);
+  return { index, offset: probe.toString().length };
 }
 
 function rectForIndexes(root: HTMLElement | null, indexes: number[]): DOMRect | null {

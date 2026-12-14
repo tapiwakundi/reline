@@ -5,6 +5,7 @@ import {
   blockIdsBetween,
   blockIsWrapped,
   blocksContentEqual,
+  deleteVisibleRange,
   detectMention,
   detectSlash,
   edgeBlockId,
@@ -17,6 +18,7 @@ import {
   serializeBlocks,
   toggleTodo,
   valueMatchesEditor,
+  visibleLength,
   wrapRange,
   type Block,
 } from "./editor-document";
@@ -390,4 +392,119 @@ test("parsed ids are stable and content equality ignores them", () => {
   );
   right[0]!.id = "other";
   assert.equal(blocksContentEqual(left, right), true);
+});
+
+test("deleting highlighted blocks removes them and parks the caret before them", () => {
+  const blocks = parseBlocks("# Title\nfirst\nsecond\n- item\nlast");
+  const result = reduceEditor(blocks, {
+    type: "delete-blocks",
+    blockIds: [blocks[2]!.id, blocks[3]!.id],
+  });
+  assert.equal(result.handled, true);
+  assert.equal(serializeBlocks(result.blocks), "# Title\nfirst\nlast");
+  assert.deepEqual(result.selection, { id: blocks[1]!.id, start: 5, end: 5 });
+});
+
+test("deleting the leading blocks puts the caret at the start of what is left", () => {
+  const blocks = parseBlocks("first\nsecond\nlast");
+  const result = reduceEditor(blocks, {
+    type: "delete-blocks",
+    blockIds: [blocks[1]!.id, blocks[0]!.id],
+  });
+  assert.equal(serializeBlocks(result.blocks), "last");
+  assert.deepEqual(result.selection, { id: blocks[2]!.id, start: 0, end: 0 });
+});
+
+test("deleting every block leaves one empty paragraph to type in", () => {
+  const blocks = parseBlocks("# Title\n---\nbody");
+  const result = reduceEditor(blocks, {
+    type: "delete-blocks",
+    blockIds: blocks.map((block) => block.id),
+  });
+  assert.equal(result.handled, true);
+  assert.deepEqual(textOf(result.blocks), ["paragraph::"]);
+  assert.deepEqual(result.selection, { id: result.blocks[0]!.id, start: 0, end: 0 });
+});
+
+test("the caret skips dividers after deleting blocks", () => {
+  const blocks = parseBlocks("keep\n---\ngone");
+  const result = reduceEditor(blocks, { type: "delete-blocks", blockIds: [blocks[2]!.id] });
+  assert.equal(serializeBlocks(result.blocks), "keep\n---");
+  assert.deepEqual(result.selection, { id: blocks[0]!.id, start: 4, end: 4 });
+});
+
+test("deleting blocks that are not in the document changes nothing", () => {
+  const blocks = parseBlocks("one\ntwo");
+  assert.equal(reduceEditor(blocks, { type: "delete-blocks", blockIds: [] }).handled, false);
+  assert.equal(
+    reduceEditor(blocks, { type: "delete-blocks", blockIds: ["missing"] }).handled,
+    false
+  );
+});
+
+function deleteRange(
+  markdown: string,
+  start: [number, number],
+  end: [number, number]
+) {
+  const result = deleteVisibleRange(
+    parseBlocks(markdown),
+    { index: start[0], offset: start[1] },
+    { index: end[0], offset: end[1] }
+  );
+  return result ? serializeBlocks(result) : null;
+}
+
+test("visible length ignores inline marks and link targets", () => {
+  const [bold, link, code, divider] = parseBlocks(
+    "**bold** and *it*\n[label](https://x.y) z\n```\na*b*\n```\n---"
+  );
+  assert.equal(visibleLength(bold!), "bold and it".length);
+  assert.equal(visibleLength(link!), "label z".length);
+  assert.equal(visibleLength(code!), "a*b*".length);
+  assert.equal(visibleLength(divider!), 0);
+});
+
+test("deleting a visible range inside one block removes just those characters", () => {
+  assert.equal(deleteRange("# Title\nhello brave world", [1, 5], [1, 11]), "# Title\nhello world");
+  // Either end can come first.
+  assert.equal(deleteRange("hello brave world", [0, 11], [0, 5]), "hello world");
+  assert.equal(deleteRange("- item one", [0, 4], [0, 8]), "- item");
+});
+
+test("deleting part of formatted text keeps the marks balanced", () => {
+  // Visible text is "bold text rest".
+  assert.equal(deleteRange("**bold text** rest", [0, 5], [0, 11]), "**bold** est");
+  assert.equal(deleteRange("a *slanted word* b", [0, 2], [0, 10]), "a *word* b");
+  assert.equal(deleteRange("see `npm test` now", [0, 4], [0, 8]), "see `test` now");
+  assert.equal(deleteRange("[label](https://x.y) z", [0, 0], [0, 2]), "[bel](https://x.y) z");
+});
+
+test("deleting all of a formatted span drops its marks too", () => {
+  assert.equal(deleteRange("a **b** c", [0, 2], [0, 3]), "a  c");
+  assert.equal(deleteRange("go [here](https://x.y) now", [0, 3], [0, 7]), "go  now");
+  assert.equal(deleteRange("run `x` ok", [0, 4], [0, 5]), "run  ok");
+});
+
+test("deleting across blocks joins what is left of the first and last", () => {
+  const markdown = "# Title\nfirst line\n- middle\nlast line";
+  assert.equal(deleteRange(markdown, [1, 6], [3, 5]), "# Title\nfirst line");
+  assert.equal(deleteRange(markdown, [3, 5], [1, 6]), "# Title\nfirst line");
+  // A selection that starts at the top of a block removes that whole block,
+  // so the rest of the last block keeps its own type.
+  assert.equal(deleteRange(markdown, [0, 0], [2, 3]), "- dle\nlast line");
+});
+
+test("deleting fully selected blocks removes them", () => {
+  const markdown = "one\ntwo\nthree";
+  assert.equal(deleteRange(markdown, [1, 0], [1, 3]), "one\nthree");
+  assert.equal(deleteRange(markdown, [0, 0], [2, 5]), "");
+  // A triple-click ends at the start of the next block without selecting it.
+  assert.equal(deleteRange("# Title\nbody", [0, 0], [1, 0]), "body");
+});
+
+test("an empty range deletes nothing", () => {
+  assert.equal(deleteRange("one\ntwo", [0, 2], [0, 2]), null);
+  assert.equal(deleteRange("one\ntwo", [0, 3], [1, 0]), null);
+  assert.equal(deleteRange("one\ntwo", [5, 0], [6, 1]), null);
 });

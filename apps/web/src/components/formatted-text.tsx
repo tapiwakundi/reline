@@ -159,6 +159,10 @@ export function InlineText({
   return <InlineNodes nodes={nodes} members={members} />;
 }
 
+/**
+ * `data-block-text` marks the element that holds a block's own characters, so
+ * a selection can be measured without list numbers or code labels.
+ */
 function BlockView({
   block,
   number,
@@ -177,21 +181,29 @@ function BlockView({
   switch (block.type) {
     case "h1":
       return (
-        <h2 className="mt-4 text-xl font-semibold leading-snug first:mt-0">{inline}</h2>
+        <h2 data-block-text className="mt-4 text-xl font-semibold leading-snug first:mt-0">
+          {inline}
+        </h2>
       );
     case "h2":
       return (
-        <h3 className="mt-3 text-lg font-semibold leading-snug first:mt-0">{inline}</h3>
+        <h3 data-block-text className="mt-3 text-lg font-semibold leading-snug first:mt-0">
+          {inline}
+        </h3>
       );
     case "h3":
       return (
-        <h4 className="mt-3 text-base font-semibold leading-snug first:mt-0">{inline}</h4>
+        <h4 data-block-text className="mt-3 text-base font-semibold leading-snug first:mt-0">
+          {inline}
+        </h4>
       );
     case "bullet":
       return (
         <div className="flex items-start gap-2">
           <span className="mt-2.5 size-1.5 shrink-0 rounded-full bg-foreground/80" />
-          <div className="min-w-0 flex-1 whitespace-pre-wrap">{inline}</div>
+          <div data-block-text className="min-w-0 flex-1 whitespace-pre-wrap">
+            {inline}
+          </div>
         </div>
       );
     case "numbered":
@@ -200,7 +212,9 @@ function BlockView({
           <span className="w-5 shrink-0 text-right text-muted-foreground tabular-nums">
             {number}.
           </span>
-          <div className="min-w-0 flex-1 whitespace-pre-wrap">{inline}</div>
+          <div data-block-text className="min-w-0 flex-1 whitespace-pre-wrap">
+            {inline}
+          </div>
         </div>
       );
     case "todo":
@@ -213,6 +227,7 @@ function BlockView({
             }
           />
           <div
+            data-block-text
             className={cn(
               "min-w-0 flex-1 whitespace-pre-wrap",
               block.checked && "text-muted-foreground line-through"
@@ -224,7 +239,10 @@ function BlockView({
       );
     case "quote":
       return (
-        <blockquote className="border-l-2 border-border pl-3 text-foreground/80 whitespace-pre-wrap">
+        <blockquote
+          data-block-text
+          className="border-l-2 border-border pl-3 text-foreground/80 whitespace-pre-wrap"
+        >
           {inline}
         </blockquote>
       );
@@ -236,14 +254,14 @@ function BlockView({
               {block.language}
             </span>
           ) : null}
-          {block.text || " "}
+          <span data-block-text>{block.text || " "}</span>
         </pre>
       );
     case "divider":
       return <hr className="my-3 border-border" />;
     case "paragraph":
       return (
-        <div className="min-h-6 whitespace-pre-wrap break-words">
+        <div data-block-text className="min-h-6 whitespace-pre-wrap break-words">
           {block.text ? inline : "\u00a0"}
         </div>
       );

@@ -387,7 +387,17 @@ export function BlockEditor({
       if ("pointerId" in event && event.pointerId !== drag.pointerId) return;
       // A textarea text-selection drag often reports buttons as 0 on later moves.
       const blockId = blockIdAtPointRef.current(event.clientX, event.clientY);
-      if (!blockId || blockId === drag.anchorId) return;
+      if (!blockId) return;
+      if (blockId === drag.anchorId) {
+        // Back inside the block the drag began in, it is a text selection
+        // again. Leaving the other blocks lit would let Delete remove them.
+        if (drag.moved) {
+          drag.moved = false;
+          blockGesture.current = false;
+          if (highlightRef.current?.mode === "blocks") setHighlight(null);
+        }
+        return;
+      }
       if (!drag.moved) {
         const dy = Math.abs(event.clientY - drag.startY);
         if (dy < 4) return;
@@ -412,6 +422,17 @@ export function BlockEditor({
       dragRef.current = null;
       if (drag.moved) {
         selectionLock.current = true;
+        // The browser keeps stretching its own selection in the first block
+        // during the drag. The highlighted blocks are the selection now.
+        const active = document.activeElement;
+        if (
+          highlightRef.current?.mode === "blocks" &&
+          active instanceof HTMLTextAreaElement &&
+          rootRef.current?.contains(active)
+        ) {
+          const pos = active.selectionStart;
+          active.setSelectionRange(pos, pos);
+        }
         requestAnimationFrame(() => {
           selectionLock.current = false;
           blockGesture.current = false;
@@ -511,6 +532,20 @@ export function BlockEditor({
     return best?.id ?? null;
   }
   blockIdAtPointRef.current = blockIdAtPoint;
+
+  /** Highlighted blocks in document order. Empty unless whole blocks are lit. */
+  function highlightedBlocks(): Block[] {
+    const current = highlightRef.current;
+    if (!current || current.mode !== "blocks") return [];
+    const idSet = new Set(current.ids);
+    return blocksRef.current.filter((block) => idSet.has(block.id));
+  }
+
+  function deleteHighlightedBlocks() {
+    const current = highlightRef.current;
+    if (!current || current.mode !== "blocks") return;
+    commit({ type: "delete-blocks", blockIds: current.ids });
+  }
 
   function highlightRect(): DOMRect | null {
     const current = highlightRef.current;
@@ -926,12 +961,34 @@ export function BlockEditor({
         if (target.closest("textarea, button, a, input")) return;
         event.preventDefault();
       }}
+      onKeyDownCapture={(event) => {
+        // Highlighted blocks are not a browser selection, so the focused
+        // field would otherwise delete around its own caret instead.
+        if (event.key !== "Backspace" && event.key !== "Delete") return;
+        if (highlightRef.current?.mode !== "blocks" || composing.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        deleteHighlightedBlocks();
+      }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === "Escape" && highlightRef.current) {
           event.preventDefault();
           setHighlight(null);
         }
+      }}
+      onCopy={(event) => {
+        const picked = highlightedBlocks();
+        if (picked.length === 0) return;
+        event.preventDefault();
+        event.clipboardData.setData("text/plain", serializeBlocks(picked));
+      }}
+      onCut={(event) => {
+        const picked = highlightedBlocks();
+        if (picked.length === 0) return;
+        event.preventDefault();
+        event.clipboardData.setData("text/plain", serializeBlocks(picked));
+        deleteHighlightedBlocks();
       }}
       onBlur={(event) => {
         const root = event.currentTarget;
@@ -1092,7 +1149,9 @@ export function BlockEditor({
                       focusedIdRef.current = block.id;
                     }}
                     onMouseDown={(event) => {
-                      if (event.shiftKey || blockGesture.current || selecting) return;
+                      // A plain press in a field puts the caret there, so the
+                      // lit blocks are no longer what Delete should act on.
+                      if (event.shiftKey || blockGesture.current) return;
                       if (highlightRef.current?.mode === "blocks") setHighlight(null);
                     }}
                     onKeyDown={(event) => onKeyDown(event, block)}

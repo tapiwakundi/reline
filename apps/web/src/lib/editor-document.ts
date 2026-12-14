@@ -5,7 +5,7 @@
  * the same markdown the editor renders.
  */
 
-import { createBlock, parseBlocks } from "@reline/shared";
+import { createBlock, parseBlocks, parseInline } from "@reline/shared";
 import type { Block, BlockType, InlineNode } from "@reline/shared";
 
 export type { Block, BlockType, InlineNode };
@@ -261,7 +261,8 @@ export type EditorAction =
       insertion: string;
     }
   | { type: "set-type"; blockIds: string[]; blockType: BlockType }
-  | { type: "wrap-many"; blockIds: string[]; marker: string };
+  | { type: "wrap-many"; blockIds: string[]; marker: string }
+  | { type: "delete-blocks"; blockIds: string[] };
 
 /** Inclusive block ids from `fromId` through `toId`, in document order. */
 export function blockIdsBetween(
@@ -358,6 +359,9 @@ export function reduceEditor(blocks: Block[], action: EditorAction): EditorResul
   if (action.type === "wrap-many") {
     return applyWrapMany(blocks, action.blockIds, action.marker);
   }
+  if (action.type === "delete-blocks") {
+    return applyDeleteBlocks(blocks, action.blockIds);
+  }
 
   const index = blocks.findIndex((block) => block.id === action.blockId);
   if (index === -1) return { handled: false, blocks };
@@ -421,6 +425,37 @@ function applyWrapMany(blocks: Block[], ids: string[], marker: string): EditorRe
   });
   if (!changed) return { handled: false, blocks };
   return { handled: true, blocks: next };
+}
+
+/**
+ * Removes a highlighted run of blocks. The caret lands at the end of the text
+ * just above them, or at the start of what follows when nothing is above.
+ */
+function applyDeleteBlocks(blocks: Block[], ids: string[]): EditorResult {
+  const idSet = new Set(ids);
+  const first = blocks.findIndex((block) => idSet.has(block.id));
+  if (first === -1) return { handled: false, blocks };
+
+  const kept = blocks.filter((block) => !idSet.has(block.id));
+  const next = ensureBlocks(kept);
+  const above = kept
+    .slice(0, first)
+    .reverse()
+    .find((block) => block.type !== "divider");
+  if (above) {
+    const caret = above.text.length;
+    return {
+      handled: true,
+      blocks: next,
+      selection: { id: above.id, start: caret, end: caret },
+    };
+  }
+  const below = next.slice(first).find((block) => block.type !== "divider");
+  return {
+    handled: true,
+    blocks: next,
+    ...(below ? { selection: { id: below.id, start: 0, end: 0 } } : {}),
+  };
 }
 
 function applyText(
@@ -922,4 +957,136 @@ function applyPaste(
 
 function ensureBlocks(blocks: Block[]) {
   return blocks.length > 0 ? blocks : [createBlock("paragraph")];
+}
+
+/** A position in the document as a reader sees it: inline marks do not count. */
+export type BlockPoint = { index: number; offset: number };
+
+/** Characters a block shows once its inline marks are rendered. */
+export function visibleLength(block: Block): number {
+  if (block.type === "divider") return 0;
+  if (block.type === "code") return block.text.length;
+  return inlineLength(parseInline(block.text));
+}
+
+function inlineLength(nodes: InlineNode[]): number {
+  let total = 0;
+  for (const node of nodes) {
+    total +=
+      node.type === "text" || node.type === "code"
+        ? node.value.length
+        : inlineLength(node.children);
+  }
+  return total;
+}
+
+/**
+ * Removes the visible characters `from`..`to` from a block's text. Marks stay
+ * balanced: a span cut in half keeps both of its markers, and a span that
+ * loses all of its text loses its markers (and link target) too. Returns null
+ * when the text cannot be mapped back to its source, so nothing is deleted.
+ */
+function cutVisible(block: Block, from: number, to: number): string | null {
+  const text = block.text;
+  if (block.type === "code") return text.slice(0, from) + text.slice(to);
+
+  let source = 0;
+  let visible = 0;
+  const keep = (value: string) => {
+    const a = Math.max(0, Math.min(value.length, from - visible));
+    const b = Math.max(0, Math.min(value.length, to - visible));
+    visible += value.length;
+    return value.slice(0, a) + value.slice(b);
+  };
+  const walk = (nodes: InlineNode[]): string => {
+    let out = "";
+    for (const node of nodes) {
+      if (node.type === "text") {
+        source += node.value.length;
+        out += keep(node.value);
+      } else if (node.type === "code") {
+        source += node.value.length + 2;
+        const inner = keep(node.value);
+        if (inner) out += "`" + inner + "`";
+      } else if (node.type === "link") {
+        source += 1;
+        const label = walk(node.children);
+        source += node.href.length + 3;
+        if (label) out += `[${label}](${node.href})`;
+      } else {
+        const size = node.type === "italic" ? 1 : 2;
+        const mark = text.slice(source, source + size);
+        source += size;
+        const inner = walk(node.children);
+        source += size;
+        // Marks only render when they hug the text, so spaces move outside.
+        const body = inner.trim();
+        if (!body) {
+          out += inner;
+        } else {
+          const lead = inner.slice(0, inner.length - inner.trimStart().length);
+          const trail = inner.slice(inner.trimEnd().length);
+          out += lead + mark + body + mark + trail;
+        }
+      }
+    }
+    return out;
+  };
+  const out = walk(parseInline(text));
+  return source === text.length ? out : null;
+}
+
+/**
+ * Deletes exactly what a reader highlighted between two points. Blocks that
+ * are covered from their first to their last character are removed outright.
+ * Otherwise what is left of the first and last block is joined into one.
+ * Returns null when there is nothing to delete.
+ */
+export function deleteVisibleRange(
+  blocks: Block[],
+  a: BlockPoint,
+  b: BlockPoint
+): Block[] | null {
+  if (!blocks[a.index] || !blocks[b.index]) return null;
+  const clamp = (point: BlockPoint): BlockPoint => ({
+    index: point.index,
+    offset: Math.max(0, Math.min(point.offset, visibleLength(blocks[point.index]!))),
+  });
+  const ordered =
+    a.index < b.index || (a.index === b.index && a.offset <= b.offset) ? [a, b] : [b, a];
+  let start = clamp(ordered[0]!);
+  let end = clamp(ordered[1]!);
+
+  // An end resting on a block's edge selects nothing inside that block.
+  while (end.index > start.index && end.offset === 0) {
+    end = { index: end.index - 1, offset: visibleLength(blocks[end.index - 1]!) };
+  }
+  while (
+    start.index < end.index &&
+    start.offset === visibleLength(blocks[start.index]!)
+  ) {
+    start = { index: start.index + 1, offset: 0 };
+  }
+  if (start.index === end.index && start.offset === end.offset) return null;
+
+  const first = blocks[start.index]!;
+  const last = blocks[end.index]!;
+  const fromTop = start.offset === 0;
+  const toBottom = end.offset === visibleLength(last);
+  const before = blocks.slice(0, start.index);
+  const after = blocks.slice(end.index + 1);
+
+  if (fromTop && toBottom) return [...before, ...after];
+
+  if (start.index === end.index) {
+    const text = cutVisible(first, start.offset, end.offset);
+    return text === null ? null : [...before, { ...first, text }, ...after];
+  }
+
+  const head = fromTop ? "" : cutVisible(first, start.offset, visibleLength(first));
+  const tail = toBottom ? "" : cutVisible(last, 0, end.offset);
+  if (head === null || tail === null) return null;
+  // With the first block gone entirely, the rest of the last keeps its type.
+  const joined = fromTop ? { ...last, text: tail } : { ...first, text: head + tail };
+  return [...before, joined, ...after];
 }
